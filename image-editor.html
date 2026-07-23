@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>محرر الصور</title>
+<style>
+  :root{--bg:#1e1f24;--panel:#26272e;--accent:#6c8cff;--text:#e8e8ec;--border:#3a3b44;}
+  *{box-sizing:border-box;}
+  body{margin:0;font-family:'Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden;}
+  #sidebar{width:280px;background:var(--panel);padding:14px;overflow-y:auto;border-left:1px solid var(--border);}
+  #main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;background:repeating-conic-gradient(#2a2b32 0% 25%, #232429 0% 50%) 50%/20px 20px;}
+  h3{margin:14px 0 8px;font-size:13px;color:var(--accent);border-bottom:1px solid var(--border);padding-bottom:4px;}
+  h3:first-child{margin-top:0;}
+  button{background:#33343d;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px;margin:2px;}
+  button:hover{background:var(--accent);color:#fff;}
+  button:disabled{opacity:.4;cursor:not-allowed;}
+  .row{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;}
+  label{font-size:11px;display:block;margin:6px 0 2px;color:#aaa;}
+  input[type=range]{width:100%;}
+  input[type=file],input[type=text],input[type=color],select{width:100%;background:#33343d;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px;font-size:12px;}
+  canvas{background:#fff;box-shadow:0 0 20px rgba(0,0,0,.5);max-width:90vw;max-height:80vh;cursor:crosshair;}
+  #layerList{list-style:none;padding:0;margin:0;}
+  #layerList li{background:#33343d;padding:6px;border-radius:6px;margin-bottom:4px;font-size:11px;display:flex;justify-content:space-between;align-items:center;cursor:grab;}
+  #layerList li.active{outline:1px solid var(--accent);}
+  #layerList li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .lbtn{background:none;border:none;color:#ccc;cursor:pointer;padding:2px 4px;font-size:12px;}
+  .topbar{position:absolute;top:10px;right:10px;display:flex;gap:6px;}
+  .cropOverlay{position:absolute;border:2px dashed var(--accent);background:rgba(108,140,255,.15);cursor:move;}
+</style>
+</head>
+<body>
+<div id="sidebar">
+  <h3>📁 الصورة</h3>
+  <input type="file" id="fileInput" accept="image/*">
+
+  <h3>↩️ تراجع / إعادة</h3>
+  <div class="row">
+    <button id="undoBtn">تراجع</button>
+    <button id="redoBtn">إعادة</button>
+  </div>
+
+  <h3>✂️ قص وتدوير</h3>
+  <div class="row">
+    <button id="cropStart">بدء القص</button>
+    <button id="cropApply">تطبيق القص</button>
+    <button id="cropCancel">إلغاء</button>
+  </div>
+  <div class="row">
+    <button id="rotL">↺ 90°</button>
+    <button id="rotR">↻ 90°</button>
+    <button id="flipH">⇋ عكس أفقي</button>
+    <button id="flipV">⇕ عكس رأسي</button>
+  </div>
+
+  <h3>🎨 الفلاتر</h3>
+  <label>سطوع Brightness</label><input type="range" id="fBright" min="0" max="200" value="100">
+  <label>تباين Contrast</label><input type="range" id="fContrast" min="0" max="200" value="100">
+  <label>تشبع Saturation</label><input type="range" id="fSat" min="0" max="200" value="100">
+  <label>تدرج رمادي Grayscale</label><input type="range" id="fGray" min="0" max="100" value="0">
+  <label>سيبيا Sepia</label><input type="range" id="fSepia" min="0" max="100" value="0">
+  <label>ضبابية Blur</label><input type="range" id="fBlur" min="0" max="10" value="0">
+  <div class="row"><button id="resetFilters">إعادة ضبط الفلاتر</button></div>
+
+  <h3>🔤 نص</h3>
+  <input type="text" id="textInput" placeholder="اكتب نصاً...">
+  <div class="row">
+    <input type="color" id="textColor" value="#ffffff" style="width:48%">
+    <input type="number" id="textSize" value="40" min="8" max="200" style="width:48%">
+  </div>
+  <div class="row"><button id="addTextBtn">➕ إضافة كطبقة نص</button></div>
+
+  <h3>🧩 الطبقات (Layers)</h3>
+  <ul id="layerList"></ul>
+
+  <h3>💾 تصدير</h3>
+  <div class="row"><button id="exportBtn">⬇️ تصدير PNG</button></div>
+</div>
+
+<div id="main">
+  <div class="topbar">
+    <span id="dims" style="font-size:11px;color:#888;align-self:center;"></span>
+  </div>
+  <canvas id="canvas" width="600" height="400"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const dimsLabel = document.getElementById('dims');
+
+// ---- State ----
+// layers: [{type:'image', img, x,y,w,h, rotation, flipH, flipV, filters:{...}}, {type:'text', text,x,y,color,size,font}]
+let layers = [];
+let activeLayerIndex = -1;
+let history = [];
+let historyIndex = -1;
+let cropMode = false;
+let cropRect = null;
+let dragState = null;
+
+function defaultFilters(){
+  return {brightness:100, contrast:100, saturate:100, grayscale:0, sepia:0, blur:0};
+}
+
+function cssFilterString(f){
+  return `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturate}%) grayscale(${f.grayscale}%) sepia(${f.sepia}%) blur(${f.blur}px)`;
+}
+
+// ---- History (undo/redo) ----
+function snapshot(){
+  const state = JSON.stringify(layers.map(l=>{
+    if(l.type==='image'){
+      return {type:'image', src:l.img.src, x:l.x,y:l.y,w:l.w,h:l.h,rotation:l.rotation,flipH:l.flipH,flipV:l.flipV,filters:l.filters};
+    } else {
+      return {type:'text', text:l.text,x:l.x,y:l.y,color:l.color,size:l.size,font:l.font};
+    }
+  }));
+  history = history.slice(0, historyIndex+1);
+  history.push(state);
+  historyIndex = history.length-1;
+  updateUndoRedoButtons();
+}
+
+async function restoreFromHistory(idx){
+  const state = JSON.parse(history[idx]);
+  const newLayers = [];
+  for(const l of state){
+    if(l.type==='image'){
+      const img = await loadImage(l.src);
+      newLayers.push({type:'image', img, x:l.x,y:l.y,w:l.w,h:l.h,rotation:l.rotation,flipH:l.flipH,flipV:l.flipV,filters:l.filters});
+    } else {
+      newLayers.push({...l});
+    }
+  }
+  layers = newLayers;
+  render();
+  refreshLayerList();
+}
+
+function loadImage(src){
+  return new Promise(res=>{const i=new Image(); i.onload=()=>res(i); i.src=src;});
+}
+
+function undo(){ if(historyIndex>0){ historyIndex--; restoreFromHistory(historyIndex); updateUndoRedoButtons(); } }
+function redo(){ if(historyIndex<history.length-1){ historyIndex++; restoreFromHistory(historyIndex); updateUndoRedoButtons(); } }
+function updateUndoRedoButtons(){
+  document.getElementById('undoBtn').disabled = historyIndex<=0;
+  document.getElementById('redoBtn').disabled = historyIndex>=history.length-1;
+}
+
+// ---- Rendering ----
+function render(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  for(const l of layers){
+    ctx.save();
+    if(l.type==='image'){
+      ctx.filter = cssFilterString(l.filters);
+      const cx = l.x + l.w/2, cy = l.y + l.h/2;
+      ctx.translate(cx, cy);
+      ctx.rotate((l.rotation||0)*Math.PI/180);
+      ctx.scale(l.flipH?-1:1, l.flipV?-1:1);
+      ctx.drawImage(l.img, -l.w/2, -l.h/2, l.w, l.h);
+    } else if(l.type==='text'){
+      ctx.filter='none';
+      ctx.fillStyle = l.color;
+      ctx.font = `${l.size}px ${l.font||'sans-serif'}`;
+      ctx.textBaseline='top';
+      ctx.fillText(l.text, l.x, l.y);
+    }
+    ctx.restore();
+  }
+  if(cropMode && cropRect){
+    ctx.save();
+    ctx.strokeStyle='#6c8cff';
+    ctx.lineWidth=2;
+    ctx.setLineDash([6,4]);
+    ctx.strokeRect(cropRect.x, cropRect.y, cropRect.w, cropRect.h);
+    ctx.restore();
+  }
+  dimsLabel.textContent = `${canvas.width} × ${canvas.height}px`;
+}
+
+// ---- Layer list UI ----
+function refreshLayerList(){
+  const ul = document.getElementById('layerList');
+  ul.innerHTML='';
+  layers.forEach((l,i)=>{
+    const li = document.createElement('li');
+    if(i===activeLayerIndex) li.classList.add('active');
+    const label = l.type==='image' ? '🖼️ صورة الخلفية' : `🔤 ${l.text.slice(0,14)}`;
+    li.innerHTML = `<span>${label}</span>`;
+    const btnUp = document.createElement('button'); btnUp.className='lbtn'; btnUp.textContent='⬆️';
+    const btnDown = document.createElement('button'); btnDown.className='lbtn'; btnDown.textContent='⬇️';
+    const btnDel = document.createElement('button'); btnDel.className='lbtn'; btnDel.textContent='🗑️';
+    btnUp.onclick=(e)=>{e.stopPropagation(); if(i<layers.length-1){[layers[i],layers[i+1]]=[layers[i+1],layers[i]]; render(); refreshLayerList(); snapshot();}};
+    btnDown.onclick=(e)=>{e.stopPropagation(); if(i>0){[layers[i],layers[i-1]]=[layers[i-1],layers[i]]; render(); refreshLayerList(); snapshot();}};
+    btnDel.onclick=(e)=>{e.stopPropagation(); layers.splice(i,1); activeLayerIndex=-1; render(); refreshLayerList(); snapshot();};
+    li.appendChild(btnUp); li.appendChild(btnDown); li.appendChild(btnDel);
+    li.onclick=()=>{activeLayerIndex=i; refreshLayerList(); syncFilterUIWithActive();};
+    ul.appendChild(li);
+  });
+}
+
+function syncFilterUIWithActive(){
+  const l = layers[activeLayerIndex];
+  if(l && l.type==='image'){
+    document.getElementById('fBright').value=l.filters.brightness;
+    document.getElementById('fContrast').value=l.filters.contrast;
+    document.getElementById('fSat').value=l.filters.saturate;
+    document.getElementById('fGray').value=l.filters.grayscale;
+    document.getElementById('fSepia').value=l.filters.sepia;
+    document.getElementById('fBlur').value=l.filters.blur;
+  }
+}
+
+// ---- Load image ----
+document.getElementById('fileInput').addEventListener('change', async (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = async (ev)=>{
+    const img = await loadImage(ev.target.result);
+    const maxDim = 700;
+    let w=img.width, h=img.height;
+    if(w>maxDim || h>maxDim){
+      const scale = maxDim/Math.max(w,h);
+      w*=scale; h*=scale;
+    }
+    canvas.width=w; canvas.height=h;
+    layers = [{type:'image', img, x:0,y:0,w,h, rotation:0, flipH:false, flipV:false, filters:defaultFilters()}];
+    activeLayerIndex=0;
+    render();
+    refreshLayerList();
+    history=[]; historyIndex=-1;
+    snapshot();
+  };
+  reader.readAsDataURL(file);
+});
+
+// ---- Filters ----
+['fBright','fContrast','fSat','fGray','fSepia','fBlur'].forEach(id=>{
+  document.getElementById(id).addEventListener('input', applyFiltersToActive);
+  document.getElementById(id).addEventListener('change', ()=>snapshot());
+});
+function applyFiltersToActive(){
+  const l = layers.find(l=>l.type==='image');
+  if(!l) return;
+  l.filters = {
+    brightness: +document.getElementById('fBright').value,
+    contrast: +document.getElementById('fContrast').value,
+    saturate: +document.getElementById('fSat').value,
+    grayscale: +document.getElementById('fGray').value,
+    sepia: +document.getElementById('fSepia').value,
+    blur: +document.getElementById('fBlur').value,
+  };
+  render();
+}
+document.getElementById('resetFilters').onclick = ()=>{
+  document.getElementById('fBright').value=100;
+  document.getElementById('fContrast').value=100;
+  document.getElementById('fSat').value=100;
+  document.getElementById('fGray').value=0;
+  document.getElementById('fSepia').value=0;
+  document.getElementById('fBlur').value=0;
+  applyFiltersToActive();
+  snapshot();
+};
+
+// ---- Rotate / Flip ----
+document.getElementById('rotL').onclick=()=>{ const l=layers.find(l=>l.type==='image'); if(l){l.rotation=(l.rotation-90)%360; render(); snapshot();}};
+document.getElementById('rotR').onclick=()=>{ const l=layers.find(l=>l.type==='image'); if(l){l.rotation=(l.rotation+90)%360; render(); snapshot();}};
+document.getElementById('flipH').onclick=()=>{ const l=layers.find(l=>l.type==='image'); if(l){l.flipH=!l.flipH; render(); snapshot();}};
+document.getElementById('flipV').onclick=()=>{ const l=layers.find(l=>l.type==='image'); if(l){l.flipV=!l.flipV; render(); snapshot();}};
+
+// ---- Crop ----
+document.getElementById('cropStart').onclick=()=>{ cropMode=true; cropRect=null; };
+document.getElementById('cropCancel').onclick=()=>{ cropMode=false; cropRect=null; render(); };
+document.getElementById('cropApply').onclick=()=>{
+  if(!cropRect) return;
+  const {x,y,w,h} = cropRect;
+  if(w<2||h<2) return;
+  // re-render current canvas to offscreen, then crop
+  const off = document.createElement('canvas');
+  off.width=w; off.height=h;
+  off.getContext('2d').drawImage(canvas, x,y,w,h, 0,0,w,h);
+  const dataUrl = off.toDataURL();
+  loadImage(dataUrl).then(img=>{
+    canvas.width=w; canvas.height=h;
+    layers = [{type:'image', img, x:0,y:0,w,h, rotation:0, flipH:false, flipV:false, filters:defaultFilters()}];
+    activeLayerIndex=0;
+    cropMode=false; cropRect=null;
+    render();
+    refreshLayerList();
+    snapshot();
+  });
+};
+
+canvas.addEventListener('mousedown', (e)=>{
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width/rect.width, scaleY = canvas.height/rect.height;
+  const mx = (e.clientX-rect.left)*scaleX, my=(e.clientY-rect.top)*scaleY;
+  if(cropMode){
+    dragState = {mode:'crop', startX:mx, startY:my};
+    cropRect = {x:mx,y:my,w:0,h:0};
+    return;
+  }
+  // check text layers for dragging (topmost first)
+  for(let i=layers.length-1;i>=0;i--){
+    const l=layers[i];
+    if(l.type==='text'){
+      ctx.font=`${l.size}px ${l.font||'sans-serif'}`;
+      const w = ctx.measureText(l.text).width;
+      if(mx>=l.x && mx<=l.x+w && my>=l.y && my<=l.y+l.size){
+        dragState={mode:'text', index:i, offX:mx-l.x, offY:my-l.y};
+        activeLayerIndex=i;
+        refreshLayerList();
+        return;
+      }
+    }
+  }
+});
+canvas.addEventListener('mousemove',(e)=>{
+  if(!dragState) return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width/rect.width, scaleY = canvas.height/rect.height;
+  const mx = (e.clientX-rect.left)*scaleX, my=(e.clientY-rect.top)*scaleY;
+  if(dragState.mode==='crop'){
+    cropRect = {
+      x:Math.min(dragState.startX,mx), y:Math.min(dragState.startY,my),
+      w:Math.abs(mx-dragState.startX), h:Math.abs(my-dragState.startY)
+    };
+    render();
+  } else if(dragState.mode==='text'){
+    const l = layers[dragState.index];
+    l.x = mx-dragState.offX; l.y = my-dragState.offY;
+    render();
+  }
+});
+window.addEventListener('mouseup',()=>{
+  if(dragState && dragState.mode==='text') snapshot();
+  dragState=null;
+});
+
+// ---- Text layer ----
+document.getElementById('addTextBtn').onclick=()=>{
+  const text = document.getElementById('textInput').value.trim();
+  if(!text) return;
+  layers.push({type:'text', text, x:canvas.width/2-50, y:canvas.height/2-20,
+    color:document.getElementById('textColor').value,
+    size:+document.getElementById('textSize').value, font:'sans-serif'});
+  activeLayerIndex = layers.length-1;
+  render();
+  refreshLayerList();
+  snapshot();
+};
+
+// ---- Undo/Redo buttons ----
+document.getElementById('undoBtn').onclick = undo;
+document.getElementById('redoBtn').onclick = redo;
+window.addEventListener('keydown',(e)=>{
+  if((e.ctrlKey||e.metaKey) && e.key==='z'){ e.preventDefault(); undo(); }
+  if((e.ctrlKey||e.metaKey) && (e.key==='y' || (e.shiftKey&&e.key==='Z'))){ e.preventDefault(); redo(); }
+});
+
+// ---- Export ----
+document.getElementById('exportBtn').onclick=()=>{
+  const link = document.createElement('a');
+  link.download = 'edited-image.png';
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+};
+
+// init blank canvas message
+ctx.fillStyle='#f2f2f2'; ctx.fillRect(0,0,canvas.width,canvas.height);
+ctx.fillStyle='#999'; ctx.font='16px sans-serif'; ctx.textAlign='center';
+ctx.fillText('قم برفع صورة للبدء', canvas.width/2, canvas.height/2);
+</script>
+</body>
+</html>
